@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Code2,
@@ -76,6 +76,62 @@ export default function WorkspacesPage() {
   const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
   const [formError, setFormError] = useState('');
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const fetchWorkspaces = async () => {
+      try {
+        const response  = await fetch("/api/workspaces", {
+          method: "GET",
+          cache: "no-store",
+        });
+        const result = await response.json();
+
+        if (!response.ok) {
+          throw new Error(result.message || "Unable to fetch workspaces",
+          );
+        }
+
+        if (!Array.isArray(result.data)) {
+          throw new Error("Invalid workspaces response");
+        }
+
+        const backendWorkspaces: Workspace[] = result.data.map(
+          (workspace:{
+            id: string;
+            name: string;
+            createdAt: string;
+          }) => ({
+            id: workspace.id,
+            name: workspace.name,
+            description: "NO-description yet",
+            color: "bg-indigo-500",
+            icon: "Layers",
+            projectCount: 0,
+            memberCount: 1,
+            members: [members.am],
+            createdAt: workspace.createdAt ? new Date(workspace.createdAt).toLocaleDateString() : "Recently created",
+          }),
+        );
+        if (!cancelled) {
+          setWorkspaces(backendWorkspaces);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          toast({
+            title: "Unable to load workspaces",
+            description:  error instanceof Error ? error.message : "Please try again", variant: "destructive",
+          });
+        }
+      }
+    };
+    fetchWorkspaces();
+    return () => {
+      cancelled = true;
+    };
+  }, [setWorkspaces, toast
+  ]);
+
   const filtered = workspaces.filter(
     (w) =>
       w.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -128,13 +184,31 @@ const handleSave = async (e: React.FormEvent) => {
 
   try {
     if (isEditing) {
-      // Existing edit behavior remains local for now.
+      const response = await fetch(
+        `/api/workspaces/${encodeURIComponent(draft.id)}`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            name: draft.name.trim(),
+          }),
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Unable to update workspace");
+      }
+
       setWorkspaces((prev) =>
         prev.map((w) =>
           w.id === draft.id
             ? {
                 ...w,
-                name: draft.name.trim(),
+                name: result.data.name,
                 description: draft.description,
                 color: draft.color,
                 icon: draft.icon,
@@ -145,7 +219,7 @@ const handleSave = async (e: React.FormEvent) => {
 
       toast({
         title: "Workspace updated",
-        description: `"${draft.name}" has been saved.`,
+        description: `"${result.data.name}" has been saved to the backend.`,
       });
     } else {
       // Create workspace through our Next.js API route.
@@ -209,20 +283,47 @@ const handleSave = async (e: React.FormEvent) => {
 };
 
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteTarget) return;
+
     setDeleting(true);
-    setTimeout(() => {
-      try {
-        setWorkspaces((prev) => prev.filter((w) => w.id !== deleteTarget.id));
-        toast({ title: 'Workspace deleted', description: `"${deleteTarget.name}" has been removed.` });
-        setDeleteTarget(null);
-      } catch {
-        toast({ title: 'Delete failed', description: 'Could not delete the workspace. Please try again.', variant: 'destructive' });
-      } finally {
-        setDeleting(false);
+
+    try {
+      const response = await fetch(
+        `/api/workspaces/${encodeURIComponent(deleteTarget.id)}`,
+        {
+          method: "DELETE",
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || "Unable to delete workspace");
       }
-    }, 350);
+
+      setWorkspaces((prev) =>
+        prev.filter((w) => w.id !== deleteTarget.id),
+      );
+
+      toast({
+        title: "Workspace deleted",
+        description: `"${deleteTarget.name}" has been deleted from the backend.`,
+      });
+
+      setDeleteTarget(null);
+    } catch (error) {
+      toast({
+        title: "Delete failed",
+        description:
+          error instanceof Error
+            ? error.message
+            : "Could not delete the workspace. Please try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (

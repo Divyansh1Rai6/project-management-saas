@@ -110,7 +110,7 @@ export function Topbar({ onMenuClick, user }: TopbarProps) {
 
       <div className="flex flex-1 items-center justify-end gap-2 sm:flex-initial">
         <Link
-          href="/projects"
+          href="/projects?create=1"
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-md"
         >
           <Plus className="h-4 w-4" />

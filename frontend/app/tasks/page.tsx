@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Plus, Search, ListTodo, Columns3, GripVertical, Trash2 } from 'lucide-react';
 import { DashboardShell } from '@/components/dashboard/dashboard-shell';
 import { PageHeader } from '@/components/dashboard/page-header';
@@ -14,6 +14,12 @@ import { useToast } from '@/hooks/use-toast';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { cn } from '@/lib/utils';
 import { allTasks as initialTasks, allProjects as initialProjects, members, type Task, type TaskStatus, type TaskPriority } from '@/lib/mock-data';
+
+type BackendProject = {
+  id: string;
+  name: string;
+  workspaceId: string;
+};
 
 const priorityFilters: { label: string; value: TaskPriority | 'all' }[] = [
   { label: 'All', value: 'all' },
@@ -67,6 +73,10 @@ export default function TasksPage() {
   const { toast } = useToast();
   const [tasks, setTasks, hydrated] = useLocalStorage<Task[]>('flowbase.tasks', initialTasks);
   const [projects] = useLocalStorage('flowbase.projects', initialProjects);
+  const [backendProjects, setBackendProjects] = useState<BackendProject[]>([]);
+  const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState('');
+
   const [view, setView] = useState<'list' | 'board'>('list');
   const [search, setSearch] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<TaskPriority | 'all'>('all');
@@ -80,6 +90,102 @@ export default function TasksPage() {
   const [errors, setErrors] = useState<{ title?: string; dueDate?: string }>({});
   const [formError, setFormError] = useState('');
 
+  useEffect(() => {
+    if (!hydrated) return;
+
+    let cancelled = false;
+
+    async function loadBackendTasks() {
+      setBackendLoading(true);
+      setBackendError('');
+
+      try {
+        const workspaceResponse = await fetch('/api/workspaces', {
+          cache: 'no-store',
+        });
+
+        const workspaceResult = await workspaceResponse.json();
+
+        if (!workspaceResponse.ok || !Array.isArray(workspaceResult.data)) {
+          throw new Error(workspaceResult.message || 'Could not load workspaces.');
+        }
+
+        const workspaceIds = workspaceResult.data.map(
+          (workspace: { id: string }) => workspace.id,
+        );
+
+        const projectResults = await Promise.all(
+          workspaceIds.map(async (workspaceId: string) => {
+            const response = await fetch(
+              `/api/projects?workspaceId=${encodeURIComponent(workspaceId)}`,
+              { cache: 'no-store' },
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              throw new Error(result.message || 'Could not load projects.');
+            }
+
+            return result.data as BackendProject[];
+          }),
+        );
+
+        const loadedProjects = projectResults.flat();
+
+        if (cancelled) return;
+
+        setBackendProjects(loadedProjects);
+
+        if (loadedProjects.length === 0) {
+          setTasks([]);
+          return;
+        }
+
+        const taskResults = await Promise.all(
+          loadedProjects.map(async (project) => {
+            const response = await fetch(
+              `/api/tasks?projectId=${encodeURIComponent(project.id)}`,
+              { cache: 'no-store' },
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              throw new Error(result.message || 'Could not load tasks.');
+            }
+
+            return result.data.map((task: Task) => ({
+              ...task,
+              project: project.name,
+              projectId: project.id,
+            }));
+          }),
+        );
+
+        if (cancelled) return;
+
+        setTasks(taskResults.flat());
+      } catch (error) {
+        if (!cancelled) {
+          setBackendError(
+            error instanceof Error ? error.message : 'Could not load tasks.',
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setBackendLoading(false);
+        }
+      }
+    }
+
+    loadBackendTasks();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, setTasks]);
+
   const filtered = useMemo(() => {
     return tasks.filter((t) => {
       const matchesSearch =
@@ -91,7 +197,7 @@ export default function TasksPage() {
     });
   }, [tasks, search, priorityFilter, statusFilter]);
 
-  const projectNames = projects.map((p) => p.name);
+  const projectNames = backendProjects.map((p) => p.name);
 
   const openCreate = () => {
     setDraft({ ...emptyDraft, project: projectNames[0] ?? emptyDraft.project });

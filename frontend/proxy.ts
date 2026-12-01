@@ -71,7 +71,7 @@ export async function proxy(request: NextRequest) {
     try {
         if (accessToken) {
             const verifyResponse = await fetch(
-                `${BACKEND_API_URL}/api/Users/me`,
+                `${BACKEND_API_URL}/api/users/me`,
                 {
                     method: "GET",
                     headers: {

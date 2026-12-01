@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useMemo, useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Plus, Search, LayoutGrid, List, FolderKanban, Pencil, Trash2, MoreHorizontal } from 'lucide-react';
 import { DashboardShell } from '@/components/dashboard/dashboard-shell';
 import { PageHeader } from '@/components/dashboard/page-header';
@@ -16,7 +16,7 @@ import { EmptyState, ErrorBanner } from '@/components/dashboard/empty-state';
 import { useToast } from '@/hooks/use-toast';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { cn } from '@/lib/utils';
-import { allProjects as initialProjects, workspaces as initialWorkspaces, members, type Project, type ProjectStatus } from '@/lib/mock-data';
+import { allProjects as initialProjects, members, type Project, type ProjectStatus } from '@/lib/mock-data';
 
 const statusFilters: { label: string; value: ProjectStatus | 'all' }[] = [
   { label: 'All', value: 'all' },
@@ -39,7 +39,14 @@ const emptyDraft: Draft = {
   name: '',
   description: '',
   status: 'on-track',
-  workspace: 'Product',
+  workspace: '',
+};
+
+type ApiWorkspace = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 const nameMaxLength = 80;
@@ -47,9 +54,13 @@ const descMaxLength = 200;
 
 export default function ProjectsPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { toast } = useToast();
   const [projects, setProjects, hydrated] = useLocalStorage<Project[]>('flowbase.projects', initialProjects);
-  const [workspaces] = useLocalStorage('flowbase.workspaces', initialWorkspaces);
+  const [realWorkspaces, setRealWorkspaces] = useState<ApiWorkspace[]>([]);
+  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState('');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<ProjectStatus | 'all'>('all');
   const [workspaceFilter, setWorkspaceFilter] = useState<string>('all');
@@ -76,12 +87,160 @@ export default function ProjectsPage() {
   }, [projects, search, statusFilter, workspaceFilter]);
 
   const openCreate = () => {
-    setDraft(emptyDraft);
+    setDraft({
+      ...emptyDraft,
+      workspace: realWorkspaces[0]?.id || '',
+    });
     setIsEditing(false);
     setErrors({});
     setFormError('');
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (searchParams.get('create') === '1') {
+      openCreate();
+      router.replace('/projects', { scroll: false });
+    }
+  }, [searchParams, router]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadBackendData() {
+      try {
+        setProjectsError('');
+
+        const workspaceResponse = await fetch('/api/workspaces', {
+          method: 'GET',
+          cache: 'no-store',
+        });
+
+        const workspaceResult = await workspaceResponse.json();
+
+        if (
+          !workspaceResponse.ok ||
+          !workspaceResult.success ||
+          !Array.isArray(workspaceResult.data)
+        ) {
+          throw new Error(workspaceResult.message || 'Unable to load workspaces');
+        }
+
+        const backendWorkspaces = workspaceResult.data as ApiWorkspace[];
+
+        if (cancelled) return;
+
+        setRealWorkspaces(backendWorkspaces);
+        setWorkspaceLoading(false);
+
+        if (backendWorkspaces.length === 0) {
+          setProjects([]);
+          return;
+        }
+
+        const projectResponses = await Promise.all(
+          backendWorkspaces.map(async (workspace) => {
+            const response = await fetch(
+              `/api/projects?workspaceId=${encodeURIComponent(workspace.id)}`,
+              {
+                method: 'GET',
+                cache: 'no-store',
+              },
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success || !Array.isArray(result.data)) {
+              throw new Error(
+                result.message || `Unable to load projects from ${workspace.name}`,
+              );
+            }
+
+            return {
+              workspace,
+              projects: result.data,
+            };
+          }),
+        );
+
+        if (cancelled) return;
+
+        const allBackendProjects = projectResponses.flatMap(
+          ({ workspace, projects }) =>
+            projects.map((project: {
+              id: string;
+              name: string;
+              description: string;
+              status: string;
+              workspaceId: string;
+              createdAt: string;
+              updatedAt: string;
+            }) => ({
+              ...project,
+              workspaceName: workspace.name,
+            })),
+        );
+
+        allBackendProjects.sort(
+          (a, b) =>
+            new Date(b.createdAt).getTime() -
+            new Date(a.createdAt).getTime(),
+        );
+
+        const backendProjects: Project[] = allBackendProjects.map((project) => ({
+          id: project.id,
+          name: project.name,
+          description: project.description || 'No description yet',
+          status:
+            project.status === 'Completed'
+              ? 'completed'
+              : project.status === 'Planning'
+                ? 'planning'
+                : 'in-progress',
+          progress: 0,
+          dueDate: 'TBD',
+          workspace: project.workspaceName,
+          members: [],
+          taskCount: 0,
+          completedTasks: 0,
+        }));
+
+        if (!cancelled) {
+          setProjects(backendProjects);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setProjectsError(
+            error instanceof Error ? error.message : 'Unable to load projects',
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setWorkspaceLoading(false);
+          setProjectsLoading(false);
+        }
+      }
+    }
+
+    loadBackendData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (realWorkspaces.length === 0) return;
+
+    setDraft((previous) => {
+      if (previous.workspace) return previous;
+
+      return {
+        ...previous,
+        workspace: realWorkspaces[0].id,
+      };
+    });
+  }, [realWorkspaces]);
 
   const openEdit = (p: Project) => {
     setDraft({ id: p.id, name: p.name, description: p.description, status: p.status, workspace: p.workspace });
@@ -108,58 +267,190 @@ export default function ProjectsPage() {
     return Object.keys(next).length === 0;
   };
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
     setFormError('');
+
     if (!validate()) {
       setFormError('Please fix the highlighted fields before saving.');
       return;
     }
+
+    if (!isEditing && !draft.workspace) {
+      setFormError('Please select a workspace.');
+      return;
+    }
+
     setSaving(true);
-    setTimeout(() => {
-      try {
-        if (isEditing) {
-          setProjects((prev) => prev.map((p) => (p.id === draft.id ? { ...p, name: draft.name, description: draft.description, status: draft.status, workspace: draft.workspace } : p)));
-          toast({ title: 'Project updated', description: `"${draft.name}" has been saved.` });
-        } else {
-          const newP: Project = {
-            id: `p${Date.now()}`,
-            name: draft.name,
-            description: draft.description || 'No description yet',
-            status: draft.status,
-            progress: 0,
-            dueDate: 'TBD',
-            workspace: draft.workspace,
-            members: [members.am],
-            taskCount: 0,
-            completedTasks: 0,
-          };
-          setProjects((prev) => [newP, ...prev]);
-          toast({ title: 'Project created', description: `"${draft.name}" has been added.` });
+
+    try {
+      if (isEditing) {
+        const backendStatus =
+          draft.status === 'completed'
+            ? 'Completed'
+            : draft.status === 'delayed'
+              ? 'Planning'
+              : 'In-progress';
+
+        const response = await fetch(
+          `/api/projects/${encodeURIComponent(draft.id)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              name: draft.name.trim(),
+              description: draft.description.trim() || 'No description yet',
+              status: backendStatus,
+            }),
+          },
+        );
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success || !result.data) {
+          throw new Error(result.message || 'Unable to update project.');
         }
-        setModalOpen(false);
-      } catch {
-        toast({ title: 'Something went wrong', description: 'Could not save the project. Please try again.', variant: 'destructive' });
-      } finally {
-        setSaving(false);
+
+        const updatedProject = result.data;
+
+        const frontendStatus: ProjectStatus =
+          updatedProject.status === 'Completed'
+            ? 'completed'
+            : updatedProject.status === 'Planning'
+              ? 'planning'
+              : 'in-progress';
+
+        setProjects((previous) =>
+          previous.map((project) =>
+            project.id === updatedProject.id
+              ? {
+                  ...project,
+                  name: updatedProject.name,
+                  description: updatedProject.description || 'No description yet',
+                  status: frontendStatus,
+                }
+              : project,
+          ),
+        );
+
+        toast({
+          title: 'Project updated',
+          description: `"${updatedProject.name}" has been updated on the backend.`,
+        });
+      } else {
+        const backendStatus =
+          draft.status === 'completed'
+            ? 'Completed'
+            : draft.status === 'delayed'
+              ? 'Planning'
+              : 'In-progress';
+
+        const response = await fetch('/api/projects', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            name: draft.name.trim(),
+            description: draft.description.trim() || 'No description yet',
+            workspaceId: draft.workspace,
+            status: backendStatus,
+          }),
+        });
+
+        const result = await response.json();
+
+        if (!response.ok || !result.success || !result.data) {
+          throw new Error(result.message || 'Unable to create project.');
+        }
+
+        const createdProject = result.data;
+        const selectedWorkspace = realWorkspaces.find(
+          (workspace) => workspace.id === createdProject.workspaceId,
+        );
+
+        const frontendStatus: ProjectStatus =
+          createdProject.status === 'Completed'
+            ? 'completed'
+            : createdProject.status === 'Planning'
+              ? 'planning'
+              : 'in-progress';
+
+        const newProject: Project = {
+          id: createdProject.id,
+          name: createdProject.name,
+          description: createdProject.description || 'No description yet',
+          status: frontendStatus,
+          progress: 0,
+          dueDate: 'TBD',
+          workspace: selectedWorkspace?.name || 'Workspace',
+          members: [],
+          taskCount: 0,
+          completedTasks: 0,
+        };
+
+        setProjects((previous) => [newProject, ...previous]);
+
+        toast({
+          title: 'Project created',
+          description: `"${createdProject.name}" has been saved to the backend.`,
+        });
       }
-    }, 400);
+
+      setModalOpen(false);
+    } catch (error) {
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : 'Could not save the project. Please try again.',
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteTarget) return;
+
     setDeleting(true);
-    setTimeout(() => {
-      try {
-        setProjects((prev) => prev.filter((p) => p.id !== deleteTarget.id));
-        toast({ title: 'Project deleted', description: `"${deleteTarget.name}" has been removed.` });
-        setDeleteTarget(null);
-      } catch {
-        toast({ title: 'Delete failed', description: 'Could not delete the project. Please try again.', variant: 'destructive' });
-      } finally {
-        setDeleting(false);
+
+    try {
+      const response = await fetch(
+        `/api/projects/${encodeURIComponent(deleteTarget.id)}`,
+        {
+          method: 'DELETE',
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Unable to delete project.');
       }
-    }, 350);
+
+      setProjects((previous) =>
+        previous.filter((project) => project.id !== deleteTarget.id),
+      );
+
+      toast({
+        title: 'Project deleted',
+        description: `"${deleteTarget.name}" has been deleted from the backend.`,
+      });
+
+      setDeleteTarget(null);
+    } catch (error) {
+      toast({
+        title: 'Delete failed',
+        description:
+          error instanceof Error
+            ? error.message
+            : 'Could not delete the project. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const clearFilters = () => {
@@ -168,7 +459,7 @@ export default function ProjectsPage() {
     setWorkspaceFilter('all');
   };
 
-  const workspaceNames = workspaces.map((w) => w.name);
+  const workspaceNames = realWorkspaces.map((workspace) => workspace.name);
   const hasActiveFilters = search || statusFilter !== 'all' || workspaceFilter !== 'all';
 
   return (
@@ -256,11 +547,21 @@ export default function ProjectsPage() {
         </div>
 
         {/* Results */}
-        {!hydrated ? (
+        {!hydrated || projectsLoading ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {Array.from({ length: 6 }).map((_, i) => (
               <ProjectCardSkeleton key={i} />
             ))}
+          </div>
+        ) : projectsError ? (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+            {projectsError}
+            <button
+              onClick={() => window.location.reload()}
+              className="ml-2 font-semibold underline"
+            >
+              Retry
+            </button>
           </div>
         ) : filtered.length > 0 ? (
           view === 'grid' ? (
@@ -403,13 +704,13 @@ export default function ProjectsPage() {
             >
               Cancel
             </button>
-            <LoadingButton type="submit" loading={saving} onClick={handleSave}>
+            <LoadingButton type="button" loading={saving} onClick={() => void handleSave()}>
               {isEditing ? 'Save Changes' : 'Create Project'}
             </LoadingButton>
           </>
         }
       >
-        <form onSubmit={handleSave} className="space-y-4">
+        <form onSubmit={(e) => { e.preventDefault(); void handleSave(); }} className="space-y-4">
           {formError && <ErrorBanner message={formError} onDismiss={() => setFormError('')} />}
           <div>
             <label className="mb-1.5 block text-sm font-medium text-foreground">Project Name</label>
@@ -463,14 +764,20 @@ export default function ProjectsPage() {
               <label className="mb-1.5 block text-sm font-medium text-foreground">Workspace</label>
               <select
                 value={draft.workspace}
+                disabled={isEditing || workspaceLoading || realWorkspaces.length === 0}
                 onChange={(e) => setDraft({ ...draft, workspace: e.target.value })}
                 className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
               >
-                {workspaceNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
+                {realWorkspaces.map((workspace) => (
+                  <option key={workspace.id} value={workspace.id}>
+                    {workspace.name}
                   </option>
                 ))}
+                {isEditing &&
+                  draft.workspace &&
+                  !realWorkspaces.some((workspace) => workspace.id === draft.workspace) && (
+                    <option value={draft.workspace}>{draft.workspace}</option>
+                  )}
               </select>
             </div>
             <div>

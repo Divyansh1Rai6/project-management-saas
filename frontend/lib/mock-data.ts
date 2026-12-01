@@ -1,6 +1,6 @@
 export type TaskStatus = 'todo' | 'in-progress' | 'review' | 'done';
 export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
-export type ProjectStatus = 'on-track' | 'at-risk' | 'delayed' | 'completed';
+export type ProjectStatus = 'on-track' | 'at-risk' | 'delayed' | 'completed' | 'planning' | 'in-progress';
 
 export type Member = {
   id: string;

@@ -6,6 +6,8 @@ const projectStatusConfig: Record<ProjectStatus, { label: string; className: str
   'at-risk': { label: 'At Risk', className: 'bg-amber-50 text-amber-700 border-amber-200', dot: 'bg-amber-500' },
   delayed: { label: 'Delayed', className: 'bg-rose-50 text-rose-700 border-rose-200', dot: 'bg-rose-500' },
   completed: { label: 'Completed', className: 'bg-sky-50 text-sky-700 border-sky-200', dot: 'bg-sky-500' },
+  planning: { label: 'Planning', className: 'bg-violet-50 text-violet-700 border-violet-200', dot: 'bg-violet-500' },
+  'in-progress': { label: 'In Progress', className: 'bg-indigo-50 text-indigo-700 border-indigo-200', dot: 'bg-indigo-500' },
 };
 
 const taskStatusConfig: Record<TaskStatus, { label: string; className: string }> = {
