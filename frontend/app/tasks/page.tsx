@@ -52,7 +52,7 @@ const descMaxLength = 500;
 type Draft = {
   id: string;
   title: string;
-  project: string;
+  projectId: string;
   status: TaskStatus;
   priority: TaskPriority;
   dueDate: string;
@@ -62,10 +62,10 @@ type Draft = {
 const emptyDraft: Draft = {
   id: '',
   title: '',
-  project: 'Mobile App Redesign',
+  projectId: '',
   status: 'todo',
   priority: 'medium',
-  dueDate: 'Nov 20',
+  dueDate: '',
   description: '',
 };
 
@@ -197,10 +197,8 @@ export default function TasksPage() {
     });
   }, [tasks, search, priorityFilter, statusFilter]);
 
-  const projectNames = backendProjects.map((p) => p.name);
-
   const openCreate = () => {
-    setDraft({ ...emptyDraft, project: projectNames[0] ?? emptyDraft.project });
+    setDraft({ ...emptyDraft, projectId: backendProjects[0]?.id ?? '' });
     setIsEditing(false);
     setErrors({});
     setFormError('');
@@ -211,10 +209,10 @@ export default function TasksPage() {
     setDraft({
       id: t.id,
       title: t.title,
-      project: t.project,
+      projectId: t.projectId ?? backendProjects.find((p) => p.name === t.project)?.id ?? '',
       status: t.status,
       priority: t.priority,
-      dueDate: t.dueDate,
+      dueDate: t.dueDateISO ? t.dueDateISO.slice(0, 10) : '',
       description: t.description ?? '',
     });
     setIsEditing(true);
@@ -232,99 +230,283 @@ export default function TasksPage() {
     } else if (draft.title.length > titleMaxLength) {
       next.title = `Title must be under ${titleMaxLength} characters.`;
     }
-    if (!draft.dueDate.trim()) {
-      next.dueDate = 'A due date is required.';
-    }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+
     if (!validate()) {
       setFormError('Please fix the highlighted fields before saving.');
       return;
     }
+
+    const selectedProject = backendProjects.find(
+      (project) => project.id === draft.projectId,
+    );
+
+    if (!selectedProject) {
+      setFormError('Please select a valid project.');
+      return;
+    }
+
+    const existingTask = isEditing
+      ? tasks.find((task) => task.id === draft.id)
+      : undefined;
+
+    if (isEditing && !existingTask) {
+      setFormError('Task not found. Please refresh and try again.');
+      return;
+    }
+
+    if (
+      isEditing &&
+      existingTask?.projectId &&
+      existingTask.projectId !== selectedProject.id
+    ) {
+      setFormError('Changing the project of an existing task is not supported yet.');
+      return;
+    }
+
     setSaving(true);
-    setTimeout(() => {
-      try {
-        if (isEditing) {
-          setTasks((prev) =>
-            prev.map((t) =>
-              t.id === draft.id
-                ? { ...t, title: draft.title, project: draft.project, status: draft.status, priority: draft.priority, dueDate: draft.dueDate, description: draft.description }
-                : t,
-            ),
-          );
-          toast({ title: 'Task updated', description: `"${draft.title}" has been saved.` });
-        } else {
-          const newT: Task = {
-            id: `t${Date.now()}`,
-            title: draft.title,
-            project: draft.project,
-            status: draft.status,
-            priority: draft.priority,
-            dueDate: draft.dueDate,
-            assignee: members.am,
-            description: draft.description,
-          };
-          setTasks((prev) => [newT, ...prev]);
-          toast({ title: 'Task created', description: `"${draft.title}" has been added.` });
-        }
-        setModalOpen(false);
-      } catch {
-        toast({ title: 'Something went wrong', description: 'Could not save the task. Please try again.', variant: 'destructive' });
-      } finally {
-        setSaving(false);
+
+    try {
+      const payload = {
+        title: draft.title.trim(),
+        description: draft.description.trim(),
+        status: draft.status,
+        priority: draft.priority,
+        dueDate: draft.dueDate
+          ? `${draft.dueDate}T00:00:00.000Z`
+          : null,
+        ...(!isEditing ? { projectId: selectedProject.id } : {}),
+      };
+
+      const response = await fetch(
+        isEditing
+          ? `/api/tasks/${encodeURIComponent(draft.id)}`
+          : '/api/tasks',
+        {
+          method: isEditing ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Could not save task.');
       }
-    }, 400);
+
+      const dueDate = draft.dueDate
+        ? new Date(`${draft.dueDate}T00:00:00.000Z`).toLocaleDateString(
+            'en-US',
+            { month: 'short', day: 'numeric' },
+          )
+        : '';
+
+      if (isEditing) {
+        setTasks((prev) =>
+          prev.map((task) =>
+            task.id === draft.id
+              ? {
+                  ...task,
+                  title: draft.title.trim(),
+                  description: draft.description,
+                  project: selectedProject.name,
+                  projectId: selectedProject.id,
+                  status: draft.status,
+                  priority: draft.priority,
+                  dueDate,
+                  dueDateISO: payload.dueDate ?? '',
+                }
+              : task,
+          ),
+        );
+
+        toast({
+          title: 'Task updated',
+          description: `"${draft.title}" has been saved.`,
+        });
+      } else {
+        const createdTask = result.data as Task;
+
+        setTasks((prev) => [
+          {
+            ...createdTask,
+            project: selectedProject.name,
+            projectId: selectedProject.id,
+            dueDate,
+            dueDateISO: payload.dueDate ?? '',
+          },
+          ...prev,
+        ]);
+
+        toast({
+          title: 'Task created',
+          description: `"${draft.title}" has been added.`,
+        });
+      }
+
+      setModalOpen(false);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Could not save task.';
+
+      setFormError(message);
+      toast({
+        title: 'Save failed',
+        description: message,
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const confirmDelete = () => {
+  const confirmDelete = async () => {
     if (!deleteTarget) return;
+
     setDeleting(true);
-    setTimeout(() => {
-      try {
-        setTasks((prev) => prev.filter((t) => t.id !== deleteTarget.id));
-        toast({ title: 'Task deleted', description: `"${deleteTarget.title}" has been removed.` });
-        setDeleteTarget(null);
-      } catch {
-        toast({ title: 'Delete failed', description: 'Could not delete the task. Please try again.', variant: 'destructive' });
-      } finally {
-        setDeleting(false);
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(deleteTarget.id)}`,
+        { method: 'DELETE' },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Could not delete task.');
       }
-    }, 300);
+
+      setTasks((prev) =>
+        prev.filter((task) => task.id !== deleteTarget.id),
+      );
+
+      toast({
+        title: 'Task deleted',
+        description: `"${deleteTarget.title}" has been removed.`,
+      });
+
+      setDeleteTarget(null);
+    } catch (error) {
+      toast({
+        title: 'Delete failed',
+        description:
+          error instanceof Error ? error.message : 'Could not delete task.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const updateStatus = async (taskId: string, status: TaskStatus) => {
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Could not update task status.');
+      }
+
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId ? { ...item, status } : item,
+        ),
+      );
+
+      toast({
+        title: 'Status updated',
+        description: `"${task.title}" moved to ${status.replace('-', ' ')}.`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Status update failed',
+        description:
+          error instanceof Error ? error.message : 'Could not update status.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const updatePriority = async (taskId: string, priority: TaskPriority) => {
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+
+    try {
+      const response = await fetch(
+        `/api/tasks/${encodeURIComponent(taskId)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ priority }),
+        },
+      );
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Could not update task priority.');
+      }
+
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId ? { ...item, priority } : item,
+        ),
+      );
+
+      toast({
+        title: 'Priority updated',
+        description: `"${task.title}" set to ${priority}.`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Priority update failed',
+        description:
+          error instanceof Error ? error.message : 'Could not update priority.',
+        variant: 'destructive',
+      });
+    }
   };
 
   const moveTask = (taskId: string, direction: 'left' | 'right') => {
     const order: TaskStatus[] = ['todo', 'in-progress', 'review', 'done'];
-    setTasks((prev) =>
-      prev.map((t) => {
-        if (t.id !== taskId) return t;
-        const idx = order.indexOf(t.status);
-        const next = direction === 'left' ? Math.max(0, idx - 1) : Math.min(order.length - 1, idx + 1);
-        return { ...t, status: order[next] };
-      }),
-    );
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
+
+    const index = order.indexOf(task.status);
+    const nextIndex =
+      direction === 'left'
+        ? Math.max(0, index - 1)
+        : Math.min(order.length - 1, index + 1);
+
+    if (order[nextIndex] !== task.status) {
+      void updateStatus(taskId, order[nextIndex]);
+    }
   };
 
   const toggleDone = (taskId: string) => {
-    setTasks((prev) =>
-      prev.map((t) => (t.id === taskId ? { ...t, status: t.status === 'done' ? 'todo' : 'done' } : t)),
-    );
-  };
+    const task = tasks.find((item) => item.id === taskId);
+    if (!task) return;
 
-  const updateStatus = (taskId: string, status: TaskStatus) => {
-    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
-    const task = tasks.find((t) => t.id === taskId);
-    if (task) toast({ title: 'Status updated', description: `"${task.title}" moved to ${status.replace('-', ' ')}.` });
-  };
-
-  const updatePriority = (taskId: string, priority: TaskPriority) => {
-    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, priority } : t)));
-    const task = tasks.find((t) => t.id === taskId);
-    if (task) toast({ title: 'Priority updated', description: `"${task.title}" set to ${priority}.` });
+    void updateStatus(taskId, task.status === 'done' ? 'todo' : 'done');
   };
 
   const clearFilters = () => {
@@ -632,13 +814,14 @@ export default function TasksPage() {
             <div>
               <label className="mb-1.5 block text-sm font-medium text-foreground">Project</label>
               <select
-                value={draft.project}
-                onChange={(e) => setDraft({ ...draft, project: e.target.value })}
-                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                value={draft.projectId}
+                onChange={(e) => setDraft({ ...draft, projectId: e.target.value })}
+                disabled={backendLoading || backendProjects.length === 0}
+                className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-50"
               >
-                {projectNames.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
+                {backendProjects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
                   </option>
                 ))}
               </select>
@@ -646,12 +829,12 @@ export default function TasksPage() {
             <div>
               <label className="mb-1.5 block text-sm font-medium text-foreground">Due Date</label>
               <input
+                type="date"
                 value={draft.dueDate}
                 onChange={(e) => {
                   setDraft({ ...draft, dueDate: e.target.value });
                   if (errors.dueDate) setErrors({ ...errors, dueDate: undefined });
                 }}
-                placeholder="e.g. Nov 20"
                 className={cn(
                   'h-9 w-full rounded-lg border bg-background px-3 text-sm focus:outline-none focus:ring-2 transition-colors',
                   errors.dueDate

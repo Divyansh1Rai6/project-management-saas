@@ -1,6 +1,6 @@
 'use client';
 
-import { use, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -22,7 +22,7 @@ import { DashboardShell } from '@/components/dashboard/dashboard-shell';
 import { Modal } from '@/components/dashboard/modal';
 import { PriorityBadge, TaskStatusBadge } from '@/components/dashboard/badges';
 import { cn } from '@/lib/utils';
-import { allTasks, allProjects, type TaskStatus, type TaskPriority } from '@/lib/mock-data';
+import type { TaskStatus, TaskPriority } from '@/lib/mock-data';
 
 const statusIcon = {
   todo: Circle,
@@ -48,6 +48,33 @@ const statusLabel: Record<TaskStatus, string> = {
 const priorityOptions: TaskPriority[] = ['low', 'medium', 'high', 'urgent'];
 const statusOptions: TaskStatus[] = ['todo', 'in-progress', 'review', 'done'];
 
+type TaskDetail = {
+  id: string;
+  title: string;
+  description: string;
+  projectId: string;
+  project: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueDate: string;
+  dueDateISO: string;
+  assignee: {
+    id: string;
+    name: string;
+    initials: string;
+    color: string;
+  };
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+type ProjectDetailData = {
+  id: string;
+  name: string;
+  workspaceId?: string;
+  workspace?: string;
+};
+
 type EditDraft = {
   title: string;
   description: string;
@@ -59,23 +86,128 @@ type EditDraft = {
 export default function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
-  const taskIndex = allTasks.findIndex((t) => t.id === id);
-  const [task, setTask] = useState(allTasks[taskIndex] ? { ...allTasks[taskIndex] } : null);
+  const [task, setTask] = useState<TaskDetail | null>(null);
+  const [project, setProject] = useState<ProjectDetailData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [editOpen, setEditOpen] = useState(false);
   const [draft, setDraft] = useState<EditDraft>({
-    title: task?.title ?? '',
-    description: task?.description ?? '',
-    status: task?.status ?? 'todo',
-    priority: task?.priority ?? 'medium',
-    dueDate: task?.dueDate ?? '',
+    title: '',
+    description: '',
+    status: 'todo',
+    priority: 'medium',
+    dueDate: '',
   });
 
-  if (!task) {
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadTask() {
+      setLoading(true);
+      setError('');
+
+      try {
+        const response = await fetch(`/api/tasks/${id}`, {
+          cache: 'no-store',
+        });
+        const result = await response.json();
+
+        if (!response.ok || !result.success) {
+          throw new Error(result.message || 'Unable to load task.');
+        }
+
+        const loadedTask: TaskDetail = {
+          ...result.data,
+          project: '',
+        };
+
+        if (cancelled) return;
+        setTask(loadedTask);
+        setDraft({
+          title: loadedTask.title,
+          description: loadedTask.description ?? '',
+          status: loadedTask.status,
+          priority: loadedTask.priority,
+          dueDate: loadedTask.dueDateISO ?? '',
+        });
+
+        if (loadedTask.projectId) {
+          const projectResponse = await fetch(
+            `/api/projects/${loadedTask.projectId}`,
+            { cache: 'no-store' },
+          );
+          const projectResult = await projectResponse.json();
+
+          if (projectResponse.ok && projectResult.success && !cancelled) {
+            const projectData: ProjectDetailData = projectResult.data;
+
+            if (projectData.workspaceId) {
+              try {
+                const workspaceResponse = await fetch(
+                  `/api/workspaces/${projectData.workspaceId}`,
+                  { cache: 'no-store' },
+                );
+                const workspaceResult = await workspaceResponse.json();
+
+                if (workspaceResponse.ok && workspaceResult.success) {
+                  projectData.workspace = workspaceResult.data.name;
+                }
+              } catch {
+                // Project details remain usable if workspace lookup fails.
+              }
+            }
+
+            if (!cancelled) {
+              setProject(projectData);
+              setTask((current) =>
+                current
+                  ? { ...current, project: projectData.name }
+                  : current,
+              );
+            }
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(
+            err instanceof Error ? err.message : 'Unable to load task.',
+          );
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    loadTask();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  if (loading) {
+    return (
+      <DashboardShell>
+        <div className="py-16 text-center text-sm text-muted-foreground">
+          Loading task...
+        </div>
+      </DashboardShell>
+    );
+  }
+
+  if (error || !task) {
     return (
       <DashboardShell>
         <div className="rounded-xl border border-dashed border-border bg-card py-16 text-center">
-          <p className="text-sm font-medium text-foreground">Task not found</p>
-          <button onClick={() => router.push('/tasks')} className="mt-3 text-sm font-medium text-primary hover:underline">
+          <p className="text-sm font-medium text-foreground">
+            {error || 'Task not found'}
+          </p>
+          <button
+            onClick={() => router.push('/tasks')}
+            className="mt-3 text-sm font-medium text-primary hover:underline"
+          >
             Back to Tasks
           </button>
         </div>
@@ -83,7 +215,6 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
     );
   }
 
-  const project = allProjects.find((p) => p.name === task.project);
   const Icon = statusIcon[task.status];
 
   const openEdit = () => {
@@ -92,34 +223,97 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
       description: task.description ?? '',
       status: task.status,
       priority: task.priority,
-      dueDate: task.dueDate,
+      dueDate: task.dueDateISO ?? '',
     });
+    setActionError('');
     setEditOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const updateTask = async (updates: Partial<EditDraft>) => {
+    setSaving(true);
+    setActionError('');
+
+    try {
+      const response = await fetch(`/api/tasks/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...updates,
+          dueDate:
+            updates.dueDate === undefined
+              ? undefined
+              : updates.dueDate || null,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.message || 'Unable to update task.');
+      }
+
+      setTask((current) => {
+        if (!current) return current;
+
+        const next = { ...current, ...updates };
+
+        if (updates.dueDate !== undefined) {
+          next.dueDateISO = updates.dueDate;
+          next.dueDate = updates.dueDate
+            ? new Date(`${updates.dueDate}T00:00:00`).toLocaleDateString(
+                'en-US',
+                { month: 'short', day: 'numeric' },
+              )
+            : '';
+        }
+
+        return next;
+      });
+
+      return true;
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Unable to update task.',
+      );
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.title.trim()) return;
-    setTask({
-      ...task,
-      title: draft.title,
+
+    if (!draft.title.trim()) {
+      setActionError('Task title is required.');
+      return;
+    }
+
+    const saved = await updateTask({
+      title: draft.title.trim(),
       description: draft.description,
       status: draft.status,
       priority: draft.priority,
       dueDate: draft.dueDate,
     });
-    setEditOpen(false);
+
+    if (saved) setEditOpen(false);
   };
 
-  const cycleStatus = () => {
+  const cycleStatus = async () => {
     const idx = statusOptions.indexOf(task.status);
     const next = statusOptions[(idx + 1) % statusOptions.length];
-    setTask({ ...task, status: next });
+    await updateTask({ status: next });
   };
 
   return (
     <DashboardShell>
       <div className="space-y-6">
+        {actionError && (
+          <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+            {actionError}
+          </p>
+        )}
         {/* Breadcrumb */}
         <nav className="flex items-center gap-1.5 text-sm text-muted-foreground">
           <Link href="/" className="transition-colors hover:text-foreground">Home</Link>
@@ -270,7 +464,7 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
                   return (
                     <button
                       key={s}
-                      onClick={() => setTask({ ...task, status: s })}
+                      onClick={() => updateTask({ status: s })}
                       className={cn(
                         'inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-all',
                         task.status === s
@@ -369,9 +563,9 @@ export default function TaskDetailPage({ params }: { params: Promise<{ id: strin
           <div>
             <label className="mb-1.5 block text-sm font-medium text-foreground">Due Date</label>
             <input
+              type="date"
               value={draft.dueDate}
               onChange={(e) => setDraft({ ...draft, dueDate: e.target.value })}
-              placeholder="e.g. Nov 20"
               className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />
           </div>

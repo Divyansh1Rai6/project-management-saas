@@ -1,18 +1,33 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, type FormEvent } from 'react';
 import { ChevronLeft, ChevronRight, Plus, CalendarDays } from 'lucide-react';
 import { DashboardShell } from '@/components/dashboard/dashboard-shell';
 import { PageHeader } from '@/components/dashboard/page-header';
 import { PriorityBadge } from '@/components/dashboard/badges';
 import { cn } from '@/lib/utils';
-import { allTasks, type Task } from '@/lib/mock-data';
+import type { Task, TaskStatus, TaskPriority } from '@/lib/mock-data';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
+
+type BackendProject = {
+  id: string;
+  name: string;
+  workspaceId: string;
+};
+
+type NewTaskDraft = {
+  title: string;
+  description: string;
+  projectId: string;
+  dueDate: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+};
 
 const priorityDot: Record<string, string> = {
   low: 'bg-slate-400',
@@ -29,19 +44,130 @@ function isoKey(date: Date) {
 }
 
 export default function CalendarPage() {
-  const today = new Date(2026, 10, 11); // Nov 11, 2026
-  const [current, setCurrent] = useState(new Date(2026, 10, 1));
-  const [selectedKey, setSelectedKey] = useState<string>(isoKey(today));
+  const today = new Date();
+  const [current, setCurrent] = useState(
+    () => new Date(today.getFullYear(), today.getMonth(), 1),
+  );
+  const [selectedKey, setSelectedKey] = useState<string>(() => isoKey(new Date()));
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [projects, setProjects] = useState<BackendProject[]>([]);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [draft, setDraft] = useState<NewTaskDraft>({
+    title: '',
+    description: '',
+    projectId: '',
+    dueDate: isoKey(new Date()),
+    status: 'todo',
+    priority: 'medium',
+  });
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCalendarTasks() {
+      setLoading(true);
+      setLoadError('');
+
+      try {
+        const workspaceResponse = await fetch('/api/workspaces', {
+          cache: 'no-store',
+        });
+        const workspaceResult = await workspaceResponse.json();
+
+        if (!workspaceResponse.ok || !Array.isArray(workspaceResult.data)) {
+          throw new Error(workspaceResult.message || 'Could not load workspaces.');
+        }
+
+        const workspaceIds = workspaceResult.data.map(
+          (workspace: { id: string }) => workspace.id,
+        );
+
+        const projectResults = await Promise.all(
+          workspaceIds.map(async (workspaceId: string) => {
+            const response = await fetch(
+              `/api/projects?workspaceId=${encodeURIComponent(workspaceId)}`,
+              { cache: 'no-store' },
+            );
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              throw new Error(result.message || 'Could not load projects.');
+            }
+
+            return result.data as {
+              id: string;
+              name: string;
+              workspaceId: string;
+            }[];
+          }),
+        );
+
+        const projects = projectResults.flat();
+
+        if (!cancelled) {
+          setProjects(projects);
+        }
+
+        const taskResults = await Promise.all(
+          projects.map(async (project) => {
+            const response = await fetch(
+              `/api/tasks?projectId=${encodeURIComponent(project.id)}`,
+              { cache: 'no-store' },
+            );
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              throw new Error(result.message || 'Could not load tasks.');
+            }
+
+            return (result.data as Task[]).map((task) => ({
+              ...task,
+              project: project.name,
+              projectId: project.id,
+            }));
+          }),
+        );
+
+        if (!cancelled) {
+          setTasks(taskResults.flat());
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setLoadError(
+            error instanceof Error ? error.message : 'Could not load calendar tasks.',
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    loadCalendarTasks();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const tasksByDate = useMemo(() => {
     const map: Record<string, Task[]> = {};
-    for (const t of allTasks) {
-      if (!t.dueDateISO) continue;
-      if (!map[t.dueDateISO]) map[t.dueDateISO] = [];
-      map[t.dueDateISO].push(t);
+
+    for (const task of tasks) {
+      if (!task.dueDateISO) continue;
+
+      const dateKey = task.dueDateISO.slice(0, 10);
+      if (!map[dateKey]) map[dateKey] = [];
+      map[dateKey].push(task);
     }
+
     return map;
-  }, []);
+  }, [tasks]);
 
   const year = current.getFullYear();
   const month = current.getMonth();
@@ -66,6 +192,107 @@ export default function CalendarPage() {
   const selectedTasks = tasksByDate[selectedKey] ?? [];
   const selectedDate = new Date(selectedKey + 'T00:00:00');
 
+  const openCreateModal = () => {
+    setCreateError('');
+    setDraft({
+      title: '',
+      description: '',
+      projectId: projects[0]?.id ?? '',
+      dueDate: selectedKey,
+      status: 'todo',
+      priority: 'medium',
+    });
+    setCreateModalOpen(true);
+  };
+
+  const handleCreateTask = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setCreateError('');
+
+    const title = draft.title.trim();
+
+    if (title.length < 2 || title.length > 150) {
+      setCreateError('Task title must be between 2 and 150 characters.');
+      return;
+    }
+
+    if (!draft.projectId) {
+      setCreateError('Please select a project.');
+      return;
+    }
+
+    if (!draft.dueDate) {
+      setCreateError('Please select a due date.');
+      return;
+    }
+
+    const selectedProject = projects.find(
+      (project) => project.id === draft.projectId,
+    );
+
+    if (!selectedProject) {
+      setCreateError('Selected project is not available. Please refresh.');
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const response = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          description: draft.description.trim(),
+          projectId: draft.projectId,
+          dueDate: `${draft.dueDate}T00:00:00.000Z`,
+          status: draft.status,
+          priority: draft.priority,
+        }),
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success || !result.data) {
+        const validationDetails = Array.isArray(result.errors)
+          ? result.errors
+              .map((item: { field?: string; message?: string }) =>
+                `${item.field || 'Field'}: ${item.message || 'Invalid value'}`
+              )
+              .join(' | ')
+          : '';
+
+        throw new Error(
+          [result.message || 'Could not create task.', validationDetails]
+            .filter(Boolean)
+            .join(' — ')
+        );
+      }
+
+      const createdTask = result.data as Task;
+
+      setTasks((previous) => [
+        {
+          ...createdTask,
+          project: selectedProject.name,
+          projectId: selectedProject.id,
+        },
+        ...previous,
+      ]);
+
+      const taskDate = new Date(`${draft.dueDate}T00:00:00`);
+      setCurrent(new Date(taskDate.getFullYear(), taskDate.getMonth(), 1));
+      setSelectedKey(draft.dueDate);
+      setCreateModalOpen(false);
+    } catch (error) {
+      setCreateError(
+        error instanceof Error ? error.message : 'Could not create task.',
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <DashboardShell>
       <div className="space-y-6">
@@ -74,12 +301,181 @@ export default function CalendarPage() {
           description="See your tasks and deadlines across the month"
           breadcrumb={['Home', 'Calendar']}
           actions={
-            <button className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-md">
+            <button
+              type="button"
+              onClick={openCreateModal}
+              disabled={loading || projects.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:bg-primary/90 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50"
+            >
               <Plus className="h-4 w-4" />
               New Event
             </button>
           }
         />
+
+        {createModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget && !saving) {
+                setCreateModalOpen(false);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="calendar-create-title"
+              className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-xl"
+            >
+              <div className="mb-5">
+                <h2 id="calendar-create-title" className="text-lg font-semibold text-foreground">
+                  Create New Task
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Add a task to your project calendar.
+                </p>
+              </div>
+
+              <form onSubmit={handleCreateTask} className="space-y-4">
+                {createError && (
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                    {createError}
+                  </div>
+                )}
+
+                <div>
+                  <label htmlFor="calendar-task-title" className="mb-1.5 block text-sm font-medium">
+                    Task Title
+                  </label>
+                  <input
+                    id="calendar-task-title"
+                    required
+                    minLength={2}
+                    maxLength={150}
+                    value={draft.title}
+                    onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                    placeholder="e.g. Complete dashboard design"
+                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="calendar-task-description" className="mb-1.5 block text-sm font-medium">
+                    Description
+                  </label>
+                  <textarea
+                    id="calendar-task-description"
+                    maxLength={500}
+                    rows={3}
+                    value={draft.description}
+                    onChange={(event) => setDraft({ ...draft, description: event.target.value })}
+                    placeholder="Add task details..."
+                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="calendar-task-project" className="mb-1.5 block text-sm font-medium">
+                    Project
+                  </label>
+                  <select
+                    id="calendar-task-project"
+                    required
+                    value={draft.projectId}
+                    onChange={(event) => setDraft({ ...draft, projectId: event.target.value })}
+                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  >
+                    <option value="">Select a project</option>
+                    {projects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label htmlFor="calendar-task-date" className="mb-1.5 block text-sm font-medium">
+                      Due Date
+                    </label>
+                    <input
+                      id="calendar-task-date"
+                      type="date"
+                      required
+                      value={draft.dueDate}
+                      onChange={(event) => setDraft({ ...draft, dueDate: event.target.value })}
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="calendar-task-priority" className="mb-1.5 block text-sm font-medium">
+                      Priority
+                    </label>
+                    <select
+                      id="calendar-task-priority"
+                      value={draft.priority}
+                      onChange={(event) => setDraft({ ...draft, priority: event.target.value as TaskPriority })}
+                      className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                    >
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                      <option value="urgent">Urgent</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="calendar-task-status" className="mb-1.5 block text-sm font-medium">
+                    Status
+                  </label>
+                  <select
+                    id="calendar-task-status"
+                    value={draft.status}
+                    onChange={(event) => setDraft({ ...draft, status: event.target.value as TaskStatus })}
+                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  >
+                    <option value="todo">To Do</option>
+                    <option value="in-progress">In Progress</option>
+                    <option value="review">Review</option>
+                    <option value="done">Done</option>
+                  </select>
+                </div>
+
+                <div className="flex justify-end gap-3 border-t border-border pt-4">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => setCreateModalOpen(false)}
+                    className="rounded-lg border border-border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={saving || projects.length === 0}
+                    className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {saving ? 'Creating...' : 'Create Task'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {loading && (
+          <p className="text-sm text-muted-foreground">Loading calendar tasks...</p>
+        )}
+
+        {loadError && (
+          <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+            {loadError}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Calendar grid */}
@@ -99,8 +495,8 @@ export default function CalendarPage() {
                   </button>
                   <button
                     onClick={() => {
-                      setCurrent(new Date(2026, 10, 1));
-                      setSelectedKey(isoKey(today));
+                      setCurrent(new Date(today.getFullYear(), today.getMonth(), 1));
+                      setSelectedKey(isoKey(new Date()));
                     }}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >

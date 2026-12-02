@@ -47,7 +47,7 @@ export function Topbar({ onMenuClick, user }: TopbarProps) {
 
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [notifList, setNotifList] = useState(initialNotifications);
+  const [notifList, setNotifList] = useState<typeof initialNotifications>([]);
 
   const unreadCount = notifList.filter((n) => !n.read).length;
 
@@ -170,7 +170,17 @@ export function Topbar({ onMenuClick, user }: TopbarProps) {
                 </div>
 
                 <div className="max-h-80 overflow-y-auto">
-                  {notifList.map((n) => {
+                  {notifList.length === 0 ? (
+                    <div className="px-4 py-8 text-center">
+                      <Bell className="mx-auto h-6 w-6 text-muted-foreground/60" />
+                      <p className="mt-2 text-sm font-medium text-foreground">
+                        No notifications yet
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Notifications will appear when activity tracking is available.
+                      </p>
+                    </div>
+                  ) : notifList.map((n) => {
                     const Icon = notifIcon[n.icon];
 
                     return (
@@ -225,9 +235,11 @@ export function Topbar({ onMenuClick, user }: TopbarProps) {
                   })}
                 </div>
 
-                <button className="w-full border-t border-border py-2.5 text-center text-sm font-medium text-primary transition-colors hover:bg-muted/50">
-                  View all notifications
-                </button>
+                {notifList.length > 0 && (
+                  <button className="w-full border-t border-border py-2.5 text-center text-sm font-medium text-primary transition-colors hover:bg-muted/50">
+                    View all notifications
+                  </button>
+                )}
               </div>
             </>
           )}

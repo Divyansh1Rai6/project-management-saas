@@ -1,6 +1,7 @@
 export const TASK_STATUSES = [
     "Todo",
     "In-progress",
+    "Review",
     "Done",
 ] as const;
 

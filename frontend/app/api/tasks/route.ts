@@ -5,6 +5,7 @@ const backendUrl = process.env.BACKEND_API_URL;
 const statusToBackend: Record<string, string> = {
   todo: "Todo",
   "in-progress": "In-progress",
+  review: "Review",
   done: "Done",
 };
 
@@ -24,6 +25,7 @@ function normalizeTask(task: any) {
   const statusMap: Record<string, string> = {
     Todo: "todo",
     "In-progress": "in-progress",
+    Review: "review",
     Done: "done",
   };
 
@@ -261,6 +263,7 @@ export async function POST(request: NextRequest) {
         {
           success: false,
           message: getBackendError(result),
+          ...(Array.isArray(result.errors) ? { errors: result.errors } : {}),
         },
         { status: response.status },
       );

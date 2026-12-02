@@ -1,4 +1,5 @@
 'use client';
+import { useEffect, useState } from 'react';
 import type { DashboardUser } from './dashboard-shell';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
@@ -32,6 +33,81 @@ type SidebarProps = {
 
 export function Sidebar({ open, onClose, user }: SidebarProps) {
   const pathname = usePathname();
+  const [counts, setCounts] = useState({
+    workspaces: 0,
+    projects: 0,
+    tasks: 0,
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCounts() {
+      try {
+        const workspaceResponse = await fetch('/api/workspaces', {
+          credentials: 'same-origin',
+          cache: 'no-store',
+        });
+        const workspaceResult = await workspaceResponse.json();
+
+        if (!workspaceResponse.ok || !Array.isArray(workspaceResult.data)) {
+          throw new Error(workspaceResult.message || 'Unable to load workspace counts');
+        }
+
+        const workspaces = workspaceResult.data;
+
+        const projectGroups = await Promise.all(
+          workspaces.map(async (workspace: { id: string }) => {
+            const response = await fetch(
+              `/api/projects?workspaceId=${encodeURIComponent(workspace.id)}`,
+              { credentials: 'same-origin', cache: 'no-store' },
+            );
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              return [];
+            }
+
+            return result.data as Array<{ id: string }>;
+          }),
+        );
+
+        const projects = projectGroups.flat();
+
+        const taskGroups = await Promise.all(
+          projects.map(async (project: { id: string }) => {
+            const response = await fetch(
+              `/api/tasks?projectId=${encodeURIComponent(project.id)}`,
+              { credentials: 'same-origin', cache: 'no-store' },
+            );
+            const result = await response.json();
+
+            if (!response.ok || !Array.isArray(result.data)) {
+              return [];
+            }
+
+            return result.data;
+          }),
+        );
+
+        if (!cancelled) {
+          setCounts({
+            workspaces: workspaces.length,
+            projects: projects.length,
+            tasks: taskGroups.flat().length,
+          });
+        }
+      } catch (error) {
+        console.error('Unable to load sidebar counts:', error);
+      }
+    }
+
+    loadCounts();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const isActive = (href: string) => (href === '/' ? pathname === '/' : pathname.startsWith(href));
 
   return (
@@ -77,6 +153,11 @@ export function Sidebar({ open, onClose, user }: SidebarProps) {
             {navItems.map((item) => {
               const Icon = iconMap[item.icon];
               const active = isActive(item.href);
+              const badgeValue =
+                item.label === 'Workspaces' ? counts.workspaces :
+                item.label === 'Projects' ? counts.projects :
+                item.label === 'My Tasks' ? counts.tasks :
+                null;
               return (
                 <li key={item.label}>
                   <Link
@@ -91,7 +172,7 @@ export function Sidebar({ open, onClose, user }: SidebarProps) {
                   >
                     <Icon className="h-[18px] w-[18px] shrink-0" />
                     <span className="flex-1">{item.label}</span>
-                    {item.badge && (
+                    {badgeValue !== null && badgeValue > 0 && (
                       <span
                         className={cn(
                           'rounded-md px-1.5 py-0.5 text-[10px] font-semibold',
@@ -100,7 +181,7 @@ export function Sidebar({ open, onClose, user }: SidebarProps) {
                             : 'bg-muted text-muted-foreground group-hover:bg-background',
                         )}
                       >
-                        {item.badge}
+                        {badgeValue}
                       </span>
                     )}
                     {active && <span className="ml-1 h-1.5 w-1.5 rounded-full bg-primary" />}

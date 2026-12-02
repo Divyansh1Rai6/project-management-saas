@@ -9,6 +9,7 @@ const backendUrl = process.env.BACKEND_API_URL;
 const statusToBackend: Record<string, string> = {
   todo: "Todo",
   "in-progress": "In-progress",
+  review: "Review",
   done: "Done",
 };
 
@@ -18,6 +19,127 @@ const priorityToBackend: Record<string, string> = {
   high: "High",
   urgent: "Urgent",
 };
+
+
+export async function GET(
+  request: NextRequest,
+  { params }: RouteContext,
+) {
+  try {
+    const accessToken = request.cookies.get("access_token")?.value;
+
+    if (!accessToken) {
+      return NextResponse.json(
+        { success: false, message: "Authentication required." },
+        { status: 401 },
+      );
+    }
+
+    if (!backendUrl) {
+      return NextResponse.json(
+        { success: false, message: "Backend URL is not configured." },
+        { status: 500 },
+      );
+    }
+
+    const { id } = await params;
+
+    if (!/^[a-fA-F0-9]{24}$/.test(id)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid task ID." },
+        { status: 400 },
+      );
+    }
+
+    const response = await fetch(
+      `${backendUrl.replace(/\/+$/, "")}/api/tasks/${encodeURIComponent(id)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        cache: "no-store",
+      },
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: result.message || "Unable to fetch task.",
+        },
+        { status: response.status },
+      );
+    }
+
+    const task = result.data;
+
+    if (!task || typeof task._id !== "string") {
+      return NextResponse.json(
+        { success: false, message: "Invalid task response." },
+        { status: 502 },
+      );
+    }
+
+    const statusMap: Record<string, string> = {
+      Todo: "todo",
+      "In-progress": "in-progress",
+      Review: "review",
+      Done: "done",
+    };
+
+    const priorityMap: Record<string, string> = {
+      Low: "low",
+      Medium: "medium",
+      High: "high",
+      Urgent: "urgent",
+    };
+
+    const dueDate = task.dueDate
+      ? new Date(task.dueDate)
+      : null;
+
+    return NextResponse.json({
+      success: true,
+      data: {
+        id: task._id,
+        title: task.title,
+        description: task.description ?? "",
+        projectId:
+          typeof task.project === "string"
+            ? task.project
+            : task.project?._id ?? task.project?.toString?.(),
+        status: statusMap[task.status] ?? task.status,
+        priority: priorityMap[task.priority] ?? task.priority,
+        dueDate: dueDate
+          ? dueDate.toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+            })
+          : "",
+        dueDateISO: dueDate
+          ? dueDate.toISOString().slice(0, 10)
+          : "",
+        assignee: {
+          id: task.owner ?? "",
+          name: "You",
+          initials: "YO",
+          color: "bg-indigo-500",
+        },
+        createdAt: task.createdAt,
+        updatedAt: task.updatedAt,
+      },
+    });
+  } catch {
+    return NextResponse.json(
+      { success: false, message: "Unable to connect to backend." },
+      { status: 503 },
+    );
+  }
+}
+
 
 export async function PATCH(
   request: NextRequest,
@@ -184,6 +306,78 @@ export async function PATCH(
       );
     }
 
+    return NextResponse.json(
+      { success: false, message: "Unable to connect to backend." },
+      { status: 503 },
+    );
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  { params }: RouteContext,
+) {
+  try {
+    if (request.headers.get("origin") !== request.nextUrl.origin) {
+      return NextResponse.json(
+        { success: false, message: "Invalid request origin." },
+        { status: 403 },
+      );
+    }
+
+    const accessToken = request.cookies.get("access_token")?.value;
+
+    if (!accessToken) {
+      return NextResponse.json(
+        { success: false, message: "Authentication required." },
+        { status: 401 },
+      );
+    }
+
+    if (!backendUrl) {
+      return NextResponse.json(
+        { success: false, message: "Backend URL is not configured." },
+        { status: 500 },
+      );
+    }
+
+    const { id } = await params;
+
+    if (!/^[a-fA-F0-9]{24}$/.test(id)) {
+      return NextResponse.json(
+        { success: false, message: "Invalid task ID." },
+        { status: 400 },
+      );
+    }
+
+    const response = await fetch(
+      `${backendUrl.replace(/\/+$/, "")}/api/tasks/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        cache: "no-store",
+      },
+    );
+
+    const result = await response.json();
+
+    if (!response.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: result.message || "Unable to delete task.",
+        },
+        { status: response.status },
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      message: result.message || "Task deleted successfully.",
+    });
+  } catch {
     return NextResponse.json(
       { success: false, message: "Unable to connect to backend." },
       { status: 503 },

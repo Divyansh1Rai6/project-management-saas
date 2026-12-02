@@ -1,11 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { User, Lock, Bell, Building2, Check, Camera } from 'lucide-react';
 import { DashboardShell } from '@/components/dashboard/dashboard-shell';
 import { PageHeader } from '@/components/dashboard/page-header';
 import { cn } from '@/lib/utils';
-import { currentUser, workspaces } from '@/lib/mock-data';
+import { workspaces } from '@/lib/mock-data';
 
 const tabs = [
   { key: 'profile', label: 'Profile', icon: User },
@@ -28,12 +28,15 @@ const notifPreferences = [
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('profile');
   const [profile, setProfile] = useState({
-    name: currentUser.name,
-    email: currentUser.email,
-    role: currentUser.role,
-    bio: 'Product lead focused on building delightful tools for teams. Coffee enthusiast.',
-    timezone: 'Pacific Time (PT)',
+    name: '',
+    email: '',
+    role: '',
+    bio: '',
+    timezone: '',
   });
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState('');
   const [password, setPassword] = useState({ current: '', next: '', confirm: '' });
   const [prefs, setPrefs] = useState<Record<string, boolean>>(
     Object.fromEntries(notifPreferences.map((n) => [n.key, n.defaultOn])),
@@ -45,6 +48,93 @@ export default function SettingsPage() {
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
+
+  useEffect(() => {
+    let active = true;
+
+    async function loadProfile() {
+      try {
+        const response = await fetch('/api/auth/me', {
+          cache: 'no-store',
+        });
+        const result = await response.json();
+
+        if (!response.ok || !result.user) {
+          throw new Error(result.message || 'Unable to load profile');
+        }
+
+        if (active) {
+          setProfile((previous) => ({
+            ...previous,
+            name: result.user.name,
+            email: result.user.email,
+          }));
+        }
+      } catch (error) {
+        if (active) {
+          setProfileError(
+            error instanceof Error ? error.message : 'Unable to load profile'
+          );
+        }
+      } finally {
+        if (active) setProfileLoading(false);
+      }
+    }
+
+    loadProfile();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleProfileSave() {
+    const name = profile.name.trim();
+
+    if (name.length < 2 || name.length > 50) {
+      setProfileError('Name must be between 2 and 50 characters.');
+      return;
+    }
+
+    setProfileSaving(true);
+    setProfileError('');
+    setSaved(false);
+
+    try {
+      const response = await fetch('/api/users/me', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      const result = await response.json();
+
+      if (!response.ok || !result.user) {
+        throw new Error(result.message || 'Unable to update profile');
+      }
+
+      setProfile((previous) => ({
+        ...previous,
+        name: result.user.name,
+        email: result.user.email,
+      }));
+      triggerSaved();
+    } catch (error) {
+      setProfileError(
+        error instanceof Error ? error.message : 'Unable to update profile'
+      );
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  const initials =
+    profile.name
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() || 'U';
 
   return (
     <DashboardShell>
@@ -91,7 +181,7 @@ export default function SettingsPage() {
                 <div className="mt-6 flex items-center gap-4">
                   <div className="relative">
                     <div className="flex h-20 w-20 items-center justify-center rounded-full bg-indigo-500 text-xl font-bold text-white">
-                      {currentUser.initials}
+                      {initials}
                     </div>
                     <button className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-background bg-primary text-primary-foreground shadow-sm transition-transform hover:scale-110">
                       <Camera className="h-3.5 w-3.5" />
@@ -104,68 +194,59 @@ export default function SettingsPage() {
                   </div>
                 </div>
 
+                {profileLoading && (
+                  <p className="mt-4 text-sm text-muted-foreground">
+                    Loading your profile...
+                  </p>
+                )}
+
                 <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1.5 block text-sm font-medium text-foreground">Full Name</label>
+                    <label className="mb-1.5 block text-sm font-medium text-foreground">
+                      Full Name
+                    </label>
                     <input
                       value={profile.name}
                       onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      disabled={profileLoading || profileSaving}
+                      maxLength={50}
+                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-60"
                     />
                   </div>
                   <div>
-                    <label className="mb-1.5 block text-sm font-medium text-foreground">Email</label>
+                    <label className="mb-1.5 block text-sm font-medium text-foreground">
+                      Email
+                    </label>
                     <input
                       value={profile.email}
-                      onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                      readOnly
+                      disabled
+                      className="h-9 w-full rounded-lg border border-input bg-muted px-3 text-sm opacity-70"
                     />
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-foreground">Role</label>
-                    <input
-                      value={profile.role}
-                      onChange={(e) => setProfile({ ...profile, role: e.target.value })}
-                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-foreground">Timezone</label>
-                    <select
-                      value={profile.timezone}
-                      onChange={(e) => setProfile({ ...profile, timezone: e.target.value })}
-                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                    >
-                      <option>Pacific Time (PT)</option>
-                      <option>Mountain Time (MT)</option>
-                      <option>Central Time (CT)</option>
-                      <option>Eastern Time (ET)</option>
-                      <option>Greenwich Mean Time (GMT)</option>
-                      <option>Central European Time (CET)</option>
-                    </select>
                   </div>
                 </div>
 
-                <div className="mt-4">
-                  <label className="mb-1.5 block text-sm font-medium text-foreground">Bio</label>
-                  <textarea
-                    value={profile.bio}
-                    onChange={(e) => setProfile({ ...profile, bio: e.target.value })}
-                    rows={3}
-                    className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-                  />
-                </div>
+                <p className="mt-3 text-xs text-muted-foreground">
+                  Role, bio, timezone and photo editing are not supported by the backend yet.
+                </p>
+
+                {profileError && (
+                  <p role="alert" className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                    {profileError}
+                  </p>
+                )}
 
                 <div className="mt-6 flex items-center justify-end gap-2 border-t border-border pt-4">
                   <button className="rounded-lg border border-border px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted">
                     Cancel
                   </button>
                   <button
-                    onClick={triggerSaved}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+                    onClick={handleProfileSave}
+                    disabled={profileLoading || profileSaving}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-60"
                   >
                     {saved && <Check className="h-4 w-4" />}
-                    {saved ? 'Saved' : 'Save Changes'}
+                    {profileSaving ? 'Saving...' : saved ? 'Saved' : 'Save Changes'}
                   </button>
                 </div>
               </div>

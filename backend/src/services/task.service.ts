@@ -9,7 +9,7 @@ import ApiError from "../utils/ApiError.js";
 interface CreateTaskData {
     title: string;
     description?: string;
-    status?: "Todo" | "In-progress" | "Done";
+    status?: "Todo" | "In-progress" | "Review" | "Done";
     priority?: "Low" | "Medium" | "High" | "Urgent";
     dueDate?: string | null;
     projectId: string;
@@ -18,7 +18,7 @@ interface CreateTaskData {
 interface UpdateTaskData {
     title?: string;
     description?: string;
-    status?: "Todo" | "In-progress" | "Done";
+    status?: "Todo" | "In-progress" | "Review" | "Done";
     priority?: "Low" |  "Medium" | "High" | "Urgent";
     dueDate?: string | null;
 }
