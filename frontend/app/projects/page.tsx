@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { Suspense, useState, useMemo, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Plus, Search, LayoutGrid, List, FolderKanban, Pencil, Trash2, MoreHorizontal } from 'lucide-react';
 import { DashboardShell } from '@/components/dashboard/dashboard-shell';
@@ -52,7 +52,7 @@ type ApiWorkspace = {
 const nameMaxLength = 80;
 const descMaxLength = 200;
 
-export default function ProjectsPage() {
+function ProjectsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
@@ -806,5 +806,19 @@ export default function ProjectsPage() {
         onConfirm={confirmDelete}
       />
     </DashboardShell>
+  );
+}
+
+export default function ProjectsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center text-sm text-muted-foreground">
+          Loading projects...
+        </div>
+      }
+    >
+      <ProjectsPageContent />
+    </Suspense>
   );
 }
